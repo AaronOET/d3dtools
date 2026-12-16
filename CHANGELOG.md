@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.41.2
+
+- **eval_plot**: the plot title now starts with the sensor's `通報類型` value from the `--obs` layer instead of the fixed `IoT Sensor` (e.g. `淹水通報 A01  (...)`); a layer without that field, or a sensor with it empty, keeps `IoT Sensor`. Output file names (`IOT_<id>.png`) are unchanged.
+
 ## 0.41.1
 
 - **fou2mfd** and **fou2shp** now open FOU NetCDF files whose folder or file name contains non-ASCII (e.g. 繁體中文) characters, such as `D:\專案\淹水模擬_fou.nc`; before, netCDF-C stopped them with `OSError: [Errno 22] Invalid argument`. As in `ncts2shp`, such a file is opened through its Windows 8.3 short path or, when that is not available, a temporary ASCII-named hard link next to it (no copy; removed afterwards). The helper is now shared as `ncutils.open_dataset()` (still importable from `d3dtools.ncts2shp`).

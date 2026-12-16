@@ -55,6 +55,8 @@ BUFFER_FILE = os.path.join("SHP", "IOT_BUFFER.geojson")  # written by evaluate_s
 BUFFER_FILE_GPKG = os.path.join("GPKG", "IOT_BUFFER.geojson")
 OUT_DIR = "PLOTS"
 ID_FIELD = "序號"
+TYPE_FIELD = "通報類型"     # OBS field shown before the ID in the plot title
+TYPE_FALLBACK = "IoT Sensor"  # title prefix when TYPE_FIELD is missing or empty
 DEPTH_THRESHOLD = 30.0      # cm
 BUFFER_FALLBACK = 20.0      # m, for a sensor without a buffer polygon
 EXTENT_W = 150.0            # m, only with a fixed --extent W H
@@ -506,7 +508,10 @@ def plot_sensors(sim_low=SIM_LOW, sim_high=SIM_HIGH, obs=OBS_FILE, buffer_file="
                 ax.set_xlim(xmin, xmax)  # add_basemap can nudge the limits
                 ax.set_ylim(ymin, ymax)
 
-            ax.set_title(f"IoT Sensor {sid}  ({depth_field} = {depth_txt}, "
+            obs_type = row.get(TYPE_FIELD)
+            obs_type = (TYPE_FALLBACK if _isnan(obs_type) or not str(obs_type).strip()
+                        else str(obs_type).strip())
+            ax.set_title(f"{obs_type} {sid}  ({depth_field} = {depth_txt}, "
                          f"overlay: {sim_name}, {cls or 'N/A'})\n"
                          f"extent {ext_w:.0f} m x {ext_h:.0f} m"
                          + (f" ({fw:g}r x {fh:g}r, r = {r_buf:g} m)"
