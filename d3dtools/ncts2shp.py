@@ -23,7 +23,7 @@ import warnings
 import numpy as np
 
 from .fou2shp import ALL_STEM, PRJ_WKT, THRESHOLDS, _SHP_DIR, gpd, nc, shapefile
-from .fou2mfd import remove_masked, threshold_stem
+from .fou2mfd import threshold_stem
 from .ncutils import open_dataset
 
 SCRIPT = "ncts2shp"
@@ -85,11 +85,54 @@ def read_mesh(ds):
     return faces, node_x, node_y
 
 
-def write_threshold_shp(shp_out, threshold, faces, node_x, node_y, values):
+def faces_intersecting_masks(mask_paths, faces, node_x, node_y):
+    """
+    Boolean array: True for the mesh faces that intersect any polygon of the
+    `mask_paths` shapefiles (reprojected to EPSG:3826 when they have another CRS).
+
+    The face polygons are built once and indexed with an STRtree, which is then
+    queried with every mask part, instead of testing each output polygon against
+    the union of all masks.
+    """
+    import shapely
+
+    nx = np.ma.getdata(node_x).astype(np.float64, copy=False)
+    ny = np.ma.getdata(node_y).astype(np.float64, copy=False)
+    nvert = np.fromiter((len(f) for f in faces), dtype=np.int64, count=len(faces))
+    polys = np.empty(len(faces), dtype=object)
+    for k in np.unique(nvert):
+        if k < 3:
+            continue
+        g = np.flatnonzero(nvert == k)
+        idx = np.stack([faces[i] for i in g])
+        idx = np.concatenate([idx, idx[:, :1]], axis=1)  # close the ring
+        polys[g] = shapely.polygons(np.stack([nx[idx], ny[idx]], axis=-1))
+    ok = np.flatnonzero(nvert >= 3)
+
+    parts = []
+    for p in mask_paths:
+        m = gpd.read_file(p)
+        if m.crs is not None and m.crs.to_epsg() != 3826:
+            m = m.to_crs(3826)
+        geoms = m.geometry.values
+        geoms = geoms[~(shapely.is_missing(geoms) | shapely.is_empty(geoms))]
+        parts.append(shapely.get_parts(geoms))
+    parts = np.concatenate(parts) if parts else np.empty(0, dtype=object)
+
+    hit = np.zeros(len(faces), dtype=bool)
+    if len(parts) and len(ok):
+        shapely.prepare(parts)
+        _, hit_local = shapely.STRtree(polys[ok]).query(parts, predicate="intersects")
+        hit[ok[np.unique(hit_local)]] = True
+    return hit
+
+
+def write_threshold_shp(shp_out, threshold, faces, node_x, node_y, values, exclude=None):
     """
     Write faces whose max depth >= threshold as polygons; return the polygon count.
     With threshold=None every face is written; a face without a value (never
-    wet / missing) gets a NULL attribute.
+    wet / missing) gets a NULL attribute. Faces where the boolean array
+    `exclude` is True are left out.
     """
     w = shapefile.Writer(shp_out, shapefile.POLYGON)
     w.autoBalance = 1
@@ -100,20 +143,29 @@ def write_threshold_shp(shp_out, threshold, faces, node_x, node_y, values):
         sel = np.arange(len(faces))
     else:
         sel = np.nonzero(np.nan_to_num(values, nan=-np.inf) >= threshold)[0]
-    for i in sel:
-        node_idx = faces[i]
+    n_removed = 0
+    if exclude is not None:
+        n_removed = int(exclude[sel].sum())
+        sel = sel[~exclude[sel]]
+    # plain Python floats: indexing numpy arrays element by element is slow
+    xs = np.ma.getdata(node_x).astype(float).tolist()
+    ys = np.ma.getdata(node_y).astype(float).tolist()
+    vals = np.asarray(values, dtype=float)
+    for i, v in zip(sel.tolist(), vals[sel].tolist()):
+        node_idx = faces[i].tolist()
         if len(node_idx) < 3:
             continue
-        ring = [(float(node_x[j]), float(node_y[j])) for j in node_idx]
+        ring = [(xs[j], ys[j]) for j in node_idx]
         ring.append(ring[0])
         w.poly([ring])
-        w.record(None if np.isnan(values[i]) else float(values[i]))
+        w.record(None if v != v else v)  # NaN -> NULL
         n_written += 1
     w.close()
 
     with open(shp_out + ".prj", "w") as f:
         f.write(PRJ_WKT)
-    print(f"  {shp_out}.shp  - {n_written} polygons")
+    removed = f", {n_removed} removed by masks" if exclude is not None else ""
+    print(f"  {shp_out}.shp  - {n_written} polygons{removed}")
     return n_written
 
 
@@ -160,24 +212,29 @@ def ncts2shp(nc_file=NC_FILE, thresholds=None, out_dir=_SHP_DIR, var=None,
         print(f"Max depth range: {np.nanmin(vmax):.3f} - {np.nanmax(vmax):.3f} m")
     print("CRS    : EPSG:3826  (TWD97 / TM2 zone 121)\n")
 
+    layers = [(threshold, threshold_stem(threshold)) for threshold in thresholds]
+    if write_all:
+        layers.append((None, ALL_STEM))
+
     written = []
-    for threshold in thresholds:
-        stem = threshold_stem(threshold)
-        print(f"Threshold >= {threshold:g} m  ->  {stem}")
+    for threshold, stem in layers:
+        if threshold is None:
+            print(f"Entire mesh  ->  {stem}")
+        else:
+            print(f"Threshold >= {threshold:g} m  ->  {stem}")
         shp_out = os.path.join(out_dir, stem)
         write_threshold_shp(shp_out, threshold, faces, node_x, node_y, vmax)
         written.append(shp_out)
 
-    if write_all:
-        print(f"Entire mesh  ->  {ALL_STEM}")
-        shp_out = os.path.join(out_dir, ALL_STEM)
-        write_threshold_shp(shp_out, None, faces, node_x, node_y, vmax)
-        written.append(shp_out)
-
     if remove:
         rm_out_dir = out_dir.rstrip("/\\") + "_RM"
+        os.makedirs(rm_out_dir, exist_ok=True)
         print(f"\nApplying mask removal  ->  {rm_out_dir}/")
-        written += [remove_masked(p + ".shp", remove, rm_out_dir)[:-4] for p in list(written)]
+        hit = faces_intersecting_masks(remove, faces, node_x, node_y)
+        for threshold, stem in layers:
+            shp_out = os.path.join(rm_out_dir, stem)
+            write_threshold_shp(shp_out, threshold, faces, node_x, node_y, vmax, exclude=hit)
+            written.append(shp_out)
     return written
 
 

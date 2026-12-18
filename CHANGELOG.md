@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.41.3
+
+- **ncts2shp**: much faster mask removal (`-r` / `--remove`). The mesh faces that intersect a mask are now found once, with a spatial index (STRtree) queried by every mask polygon, and the `<folder>_RM` layers are written directly without those faces, as `fou2shp` does. Before, every written shapefile was read back and each polygon was tested against the union of all masks. On a 250 000-face mesh with a 5 000-polygon mask, the removal step went from about 380 s to 11 s; the output is the same. Writing each layer is also about 20 % faster. The removal now prints the number of polygons removed per layer.
+
 ## 0.41.2
 
 - **eval_plot**: the plot title now starts with the sensor's `通報類型` value from the `--obs` layer instead of the fixed `IoT Sensor` (e.g. `淹水通報 A01  (...)`); a layer without that field, or a sensor with it empty, keeps `IoT Sensor`. Output file names (`IOT_<id>.png`) are unchanged.
